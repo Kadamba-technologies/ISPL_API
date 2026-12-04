@@ -6,10 +6,11 @@
   "private": true,
   "scripts": {
     "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
     "smoke-test": "node test/smoke-test.js"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18.11"
   },
   "dependencies": {
     "dotenv": "^16.4.5",
