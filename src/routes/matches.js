@@ -1,0 +1,275 @@
+/* Match set-up and match flow: match, matchday squads, innings, overs, 50-50 adjustment, result. */
+const express = require('express');
+const { query, withTransaction } = require('../db');
+const { badRequest, notFound, conflict } = require('../errors');
+const { loadInnings } = require('../scoring');
+
+const router = express.Router();
+const need = (obj, fields) => {
+  for (const f of fields) if (obj[f] === undefined || obj[f] === null || obj[f] === '') throw badRequest(`${f} is required`);
+};
+const bit = (v) => (v ? 1 : 0);
+
+async function loadMatch(runner, matchKey, lock = false) {
+  const rows = await query(runner, `SELECT * FROM dbo.Match ${lock ? 'WITH (UPDLOCK)' : ''} WHERE MatchKey = @matchKey`, { matchKey });
+  if (!rows.length) throw notFound(`Match ${matchKey} not found`);
+  return rows[0];
+}
+
+/* ---------------------------------------------------------------- match */
+
+/** { matchKey, seasonId, matchNo, stage, isKnockout, matchDate, startTime, venueId, feedMatchId, team1Id, team2Id, tossWinnerId, tossDecision } */
+router.post('/matches', async (req, res) => {
+  const m = req.body || {};
+  need(m, ['matchKey', 'seasonId', 'matchNo', 'matchDate', 'team1Id', 'team2Id']);
+  await withTransaction((tx) =>
+    query(
+      tx,
+      `INSERT INTO dbo.Match (MatchKey, SeasonId, MatchNo, Stage, IsKnockout, MatchDate, StartTime, VenueId, FeedMatchId,
+                              Team1Id, Team2Id, TossWinnerId, TossDecision)
+       VALUES (@matchKey, @seasonId, @matchNo, @stage, @isKnockout, @matchDate, @startTime, @venueId, @feedMatchId,
+               @team1Id, @team2Id, @tossWinnerId, @tossDecision)`,
+      {
+        matchKey: m.matchKey,
+        seasonId: m.seasonId,
+        matchNo: String(m.matchNo),
+        stage: m.stage || 'League',
+        isKnockout: bit(m.isKnockout),
+        matchDate: m.matchDate,
+        startTime: m.startTime ?? null,
+        venueId: m.venueId ?? null,
+        feedMatchId: m.feedMatchId ?? null,
+        team1Id: m.team1Id,
+        team2Id: m.team2Id,
+        tossWinnerId: m.tossWinnerId ?? null,
+        tossDecision: m.tossDecision ?? null,
+      }
+    )
+  );
+  res.status(201).json({ matchKey: m.matchKey });
+});
+
+/** Update toss, venue, time etc. before or during the match. */
+const PATCHABLE = {
+  matchNo: 'MatchNo', stage: 'Stage', isKnockout: 'IsKnockout', matchDate: 'MatchDate', startTime: 'StartTime',
+  venueId: 'VenueId', feedMatchId: 'FeedMatchId', tossWinnerId: 'TossWinnerId', tossDecision: 'TossDecision',
+};
+router.patch('/matches/:matchKey', async (req, res) => {
+  const fields = Object.keys(req.body || {}).filter((k) => PATCHABLE[k]);
+  if (!fields.length) throw badRequest(`Nothing to update. Allowed: ${Object.keys(PATCHABLE).join(', ')}`);
+  await withTransaction(async (tx) => {
+    await loadMatch(tx, req.params.matchKey, true);
+    const params = { matchKey: req.params.matchKey };
+    fields.forEach((f) => (params[f] = f === 'isKnockout' ? bit(req.body[f]) : req.body[f]));
+    await query(tx, `UPDATE dbo.Match SET ${fields.map((f) => `${PATCHABLE[f]} = @${f}`).join(', ')} WHERE MatchKey = @matchKey`, params);
+  });
+  res.json({ updated: fields });
+});
+
+/* ---------------------------------------------------------------- matchday squads */
+
+/**
+ * PUT /matches/:matchKey/squads/:teamId   [{ playerId, battingOrder, isCaptain, isWicketKeeper }]
+ * Replaces the team's matchday squad. A player who has already batted, bowled or fielded cannot be removed.
+ */
+router.put('/matches/:matchKey/squads/:teamId', async (req, res) => {
+  const { matchKey, teamId } = req.params;
+  const items = req.body;
+  if (!Array.isArray(items) || !items.length) throw badRequest('Body must be a non-empty array of squad players');
+  items.forEach((p) => need(p, ['playerId', 'battingOrder']));
+  if (items.filter((p) => p.isCaptain).length !== 1) throw badRequest('Exactly one player must have isCaptain: true');
+  if (items.filter((p) => p.isWicketKeeper).length > 1) throw badRequest('At most one player can have isWicketKeeper: true');
+  if (new Set(items.map((p) => p.battingOrder)).size !== items.length) throw badRequest('battingOrder must be unique');
+
+  await withTransaction(async (tx) => {
+    const m = await loadMatch(tx, matchKey, true);
+    if (![m.Team1Id, m.Team2Id].includes(teamId)) throw badRequest(`${teamId} is not playing in ${matchKey}`);
+    const keep = new Set(items.map((p) => p.playerId));
+    const existing = await query(tx, 'SELECT PlayerId, TookPart FROM dbo.MatchSquad WITH (UPDLOCK) WHERE MatchKey = @matchKey AND TeamId = @teamId', { matchKey, teamId });
+    const blocked = existing.filter((r) => !keep.has(r.PlayerId) && r.TookPart);
+    if (blocked.length) throw conflict('These players have already taken part and cannot be removed', blocked.map((r) => r.PlayerId));
+    for (const r of existing.filter((r) => !keep.has(r.PlayerId)))
+      await query(tx, 'DELETE FROM dbo.MatchSquad WHERE MatchKey = @matchKey AND PlayerId = @playerId', { matchKey, playerId: r.PlayerId });
+    // Free up batting orders and captain/keeper flags before writing the new values (unique indexes).
+    await query(tx, 'UPDATE dbo.MatchSquad SET BattingOrder = BattingOrder + 100, IsCaptain = 0, IsWicketKeeper = 0 WHERE MatchKey = @matchKey AND TeamId = @teamId', { matchKey, teamId });
+    for (const p of items) {
+      const params = { matchKey, teamId, playerId: p.playerId, battingOrder: p.battingOrder, isCaptain: bit(p.isCaptain), isWicketKeeper: bit(p.isWicketKeeper) };
+      await query(
+        tx,
+        `UPDATE dbo.MatchSquad SET TeamId = @teamId, BattingOrder = @battingOrder, IsCaptain = @isCaptain, IsWicketKeeper = @isWicketKeeper
+         WHERE MatchKey = @matchKey AND PlayerId = @playerId;
+         IF @@ROWCOUNT = 0
+           INSERT INTO dbo.MatchSquad (MatchKey, TeamId, PlayerId, BattingOrder, IsCaptain, IsWicketKeeper)
+           VALUES (@matchKey, @teamId, @playerId, @battingOrder, @isCaptain, @isWicketKeeper);`,
+        params
+      );
+    }
+  });
+  res.json({ matchKey, teamId, players: items.length });
+});
+
+/* ---------------------------------------------------------------- innings */
+
+/**
+ * POST /matches/:matchKey/innings  { inningsNo, battingTeamId, isSuperOver?, target? }
+ * Innings 1: if the side batting first is Team2, Team1/Team2 are swapped so Team1 is always the side batting first.
+ * Innings 2: Match.Target is set to innings 1 runs + 1 unless `target` is given.
+ */
+router.post('/matches/:matchKey/innings', async (req, res) => {
+  const { matchKey } = req.params;
+  const body = req.body || {};
+  need(body, ['inningsNo', 'battingTeamId']);
+  const inningsNo = Number(body.inningsNo);
+  if (![1, 2, 3, 4].includes(inningsNo)) throw badRequest('inningsNo must be 1-4 (3 and 4 are a super over)');
+  const isSuperOver = body.isSuperOver ?? inningsNo >= 3;
+
+  const result = await withTransaction(async (tx) => {
+    const m = await loadMatch(tx, matchKey, true);
+    if (![m.Team1Id, m.Team2Id].includes(body.battingTeamId)) throw badRequest(`${body.battingTeamId} is not playing in ${matchKey}`);
+    const bowlingTeamId = body.battingTeamId === m.Team1Id ? m.Team2Id : m.Team1Id;
+    const existing = await query(tx, 'SELECT InningsNo, BattingTeamId FROM dbo.Innings WHERE MatchKey = @matchKey ORDER BY InningsNo', { matchKey });
+    if (existing.some((i) => i.InningsNo === inningsNo)) throw conflict(`Innings ${inningsNo} already exists`);
+    if (inningsNo > 1 && !existing.some((i) => i.InningsNo === inningsNo - 1)) throw conflict(`Create innings ${inningsNo - 1} first`);
+    const prev = existing.find((i) => i.InningsNo === inningsNo - 1);
+    if (prev && inningsNo % 2 === 0 && prev.BattingTeamId === body.battingTeamId) throw badRequest('The same team cannot bat in both innings of a pair');
+
+    if (inningsNo === 1 && body.battingTeamId !== m.Team1Id) {
+      await query(tx, 'UPDATE dbo.Match SET Team1Id = Team2Id, Team2Id = Team1Id WHERE MatchKey = @matchKey', { matchKey });
+    }
+    let target = null;
+    if (inningsNo === 2) {
+      target = body.target ?? null;
+      if (target === null) {
+        const s = await query(tx, 'SELECT Runs FROM dbo.vw_InningsSummary WHERE MatchKey = @matchKey AND InningsNo = 1', { matchKey });
+        if (!s.length) throw conflict('Innings 1 has no balls yet, so the target cannot be worked out; send target explicitly');
+        target = s[0].Runs + 1;
+      }
+      await query(tx, 'UPDATE dbo.Match SET Target = @target WHERE MatchKey = @matchKey', { matchKey, target });
+    }
+    await query(
+      tx,
+      `INSERT INTO dbo.Innings (MatchKey, InningsNo, BattingTeamId, BowlingTeamId, IsSuperOver)
+       VALUES (@matchKey, @inningsNo, @battingTeamId, @bowlingTeamId, @isSuperOver)`,
+      { matchKey, inningsNo, battingTeamId: body.battingTeamId, bowlingTeamId, isSuperOver: bit(isSuperOver) }
+    );
+    return { matchKey, inningsNo, battingTeamId: body.battingTeamId, bowlingTeamId, isSuperOver: Boolean(isSuperOver), target };
+  });
+  res.status(201).json(result);
+});
+
+/* ---------------------------------------------------------------- overs */
+
+/**
+ * POST /matches/:matchKey/innings/:inningsNo/overs
+ * { overNo?, isBowlingPowerplay?, isBattingPowerplay?, isTapeBallOver?, isFiftyFiftyOver?, allowShortPreviousOver? }
+ * Starts the next over. Bowling powerplay defaults to overs 1-2.
+ */
+router.post('/matches/:matchKey/innings/:inningsNo/overs', async (req, res) => {
+  const { matchKey } = req.params;
+  const inningsNo = Number(req.params.inningsNo);
+  const body = req.body || {};
+  const result = await withTransaction(async (tx) => {
+    const inn = await loadInnings(tx, matchKey, inningsNo);
+    const last = await query(
+      tx,
+      `SELECT TOP (1) o.OverNo, (SELECT COUNT(*) FROM dbo.Delivery d WHERE d.MatchKey = o.MatchKey AND d.InningsNo = o.InningsNo
+                                  AND d.OverNo = o.OverNo AND d.IsLegal = 1) AS LegalBalls
+       FROM dbo.InningsOver o WITH (UPDLOCK, HOLDLOCK) WHERE o.MatchKey = @matchKey AND o.InningsNo = @inningsNo ORDER BY o.OverNo DESC`,
+      { matchKey, inningsNo }
+    );
+    const nextNo = last.length ? last[0].OverNo + 1 : 1;
+    const overNo = body.overNo ?? nextNo;
+    if (overNo !== nextNo) throw conflict(`The next over is ${nextNo}`);
+    if (overNo > inn.MaxOvers) throw conflict(`This innings has only ${inn.MaxOvers} over(s)`);
+    if (last.length && last[0].LegalBalls < 6 && !body.allowShortPreviousOver)
+      throw conflict(`Over ${last[0].OverNo} has only ${last[0].LegalBalls} legal ball(s). Send allowShortPreviousOver: true to move on anyway.`);
+    const over = {
+      matchKey,
+      inningsNo,
+      overNo,
+      isBowlingPowerplay: bit(body.isBowlingPowerplay ?? (!inn.IsSuperOver && overNo <= 2)),
+      isBattingPowerplay: bit(body.isBattingPowerplay),
+      isTapeBallOver: bit(body.isTapeBallOver),
+      isFiftyFiftyOver: bit(body.isFiftyFiftyOver),
+    };
+    await query(
+      tx,
+      `INSERT INTO dbo.InningsOver (MatchKey, InningsNo, OverNo, IsBowlingPowerplay, IsBattingPowerplay, IsTapeBallOver, IsFiftyFiftyOver)
+       VALUES (@matchKey, @inningsNo, @overNo, @isBowlingPowerplay, @isBattingPowerplay, @isTapeBallOver, @isFiftyFiftyOver)`,
+      over
+    );
+    return over;
+  });
+  res.status(201).json(result);
+});
+
+/** PATCH /matches/:matchKey/innings/:inningsNo/overs/:overNo  { isBowlingPowerplay, isBattingPowerplay, isTapeBallOver, isFiftyFiftyOver } */
+const OVER_FLAGS = { isBowlingPowerplay: 'IsBowlingPowerplay', isBattingPowerplay: 'IsBattingPowerplay', isTapeBallOver: 'IsTapeBallOver', isFiftyFiftyOver: 'IsFiftyFiftyOver' };
+router.patch('/matches/:matchKey/innings/:inningsNo/overs/:overNo', async (req, res) => {
+  const fields = Object.keys(req.body || {}).filter((k) => OVER_FLAGS[k]);
+  if (!fields.length) throw badRequest(`Nothing to update. Allowed: ${Object.keys(OVER_FLAGS).join(', ')}`);
+  const params = { matchKey: req.params.matchKey, inningsNo: Number(req.params.inningsNo), overNo: Number(req.params.overNo) };
+  fields.forEach((f) => (params[f] = bit(req.body[f])));
+  const sets = fields.map((f) => `${OVER_FLAGS[f]} = @${f}`);
+  if (fields.includes('isFiftyFiftyOver') && !req.body.isFiftyFiftyOver) sets.push('AdjustmentRuns = NULL');
+  const rows = await withTransaction((tx) =>
+    query(tx, `UPDATE dbo.InningsOver SET ${sets.join(', ')} OUTPUT inserted.* WHERE MatchKey = @matchKey AND InningsNo = @inningsNo AND OverNo = @overNo`, params)
+  );
+  if (!rows.length) throw notFound('Over not found');
+  res.json(rows[0]);
+});
+
+/**
+ * PUT /matches/:matchKey/innings/:inningsNo/overs/:overNo/adjustment  { adjustmentRuns? , allowIncompleteOver? }
+ * Saves the 50-50 bonus (+) or deduction (-). Without adjustmentRuns, the season's rule is applied to the over's runs.
+ */
+router.put('/matches/:matchKey/innings/:inningsNo/overs/:overNo/adjustment', async (req, res) => {
+  const p = { matchKey: req.params.matchKey, inningsNo: Number(req.params.inningsNo), overNo: Number(req.params.overNo) };
+  const body = req.body || {};
+  const result = await withTransaction(async (tx) => {
+    const rows = await query(
+      tx,
+      `SELECT o.IsFiftyFiftyOver, s.LegalBalls, s.RawRuns, s.ProjectedAdjustment, s.FiftyFiftyCutoff
+       FROM dbo.InningsOver o WITH (UPDLOCK)
+       LEFT JOIN dbo.vw_OverSummary s ON s.MatchKey = o.MatchKey AND s.InningsNo = o.InningsNo AND s.OverNo = o.OverNo
+       WHERE o.MatchKey = @matchKey AND o.InningsNo = @inningsNo AND o.OverNo = @overNo`,
+      p
+    );
+    if (!rows.length) throw notFound('Over not found');
+    const o = rows[0];
+    if (!o.IsFiftyFiftyOver) throw conflict('This over is not a 50-50 over');
+    if ((o.LegalBalls || 0) < 6 && !body.allowIncompleteOver) throw conflict(`The over has ${o.LegalBalls || 0} legal ball(s); send allowIncompleteOver: true to save anyway`);
+    let adjustmentRuns = body.adjustmentRuns;
+    if (adjustmentRuns === undefined || adjustmentRuns === null) {
+      if (o.FiftyFiftyCutoff === null) throw conflict('The season has no 50-50 cut-off; send adjustmentRuns explicitly');
+      adjustmentRuns = o.ProjectedAdjustment ?? 0;
+    }
+    if (!Number.isInteger(adjustmentRuns)) throw badRequest('adjustmentRuns must be a whole number');
+    await query(tx, 'UPDATE dbo.InningsOver SET AdjustmentRuns = @adjustmentRuns WHERE MatchKey = @matchKey AND InningsNo = @inningsNo AND OverNo = @overNo', { ...p, adjustmentRuns });
+    return { ...p, rawRuns: o.RawRuns || 0, cutoff: o.FiftyFiftyCutoff, adjustmentRuns };
+  });
+  res.json(result);
+});
+
+/* ---------------------------------------------------------------- result */
+
+const RESULT_FIELDS = {
+  officialTeam1Runs: 'OfficialTeam1Runs', officialTeam1Wickets: 'OfficialTeam1Wickets', officialTeam1Overs: 'OfficialTeam1Overs',
+  officialTeam2Runs: 'OfficialTeam2Runs', officialTeam2Wickets: 'OfficialTeam2Wickets', officialTeam2Overs: 'OfficialTeam2Overs',
+  target: 'Target', winnerId: 'WinnerId', resultType: 'ResultType', winMargin: 'WinMargin', resultText: 'ResultText', manOfMatchId: 'ManOfMatchId',
+};
+/** PUT /matches/:matchKey/result  { officialTeam1Runs, ..., winnerId, resultType, winMargin, resultText, manOfMatchId } */
+router.put('/matches/:matchKey/result', async (req, res) => {
+  const fields = Object.keys(req.body || {}).filter((k) => RESULT_FIELDS[k]);
+  if (!fields.length) throw badRequest(`Nothing to update. Allowed: ${Object.keys(RESULT_FIELDS).join(', ')}`);
+  const params = { matchKey: req.params.matchKey };
+  fields.forEach((f) => (params[f] = req.body[f]));
+  const recon = await withTransaction(async (tx) => {
+    await loadMatch(tx, req.params.matchKey, true);
+    await query(tx, `UPDATE dbo.Match SET ${fields.map((f) => `${RESULT_FIELDS[f]} = @${f}`).join(', ')} WHERE MatchKey = @matchKey`, params);
+    return query(tx, 'SELECT * FROM dbo.vw_InningsReconciliation WHERE MatchKey = @matchKey ORDER BY InningsNo', { matchKey: req.params.matchKey });
+  });
+  res.json({ updated: fields, reconciliation: recon });
+});
+
+module.exports = router;

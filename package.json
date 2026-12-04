@@ -1,0 +1,22 @@
+{
+  "name": "ispl-scoring-api",
+  "version": "1.0.0",
+  "description": "Live ball-by-ball scoring API for the ISPL SQL Server database",
+  "main": "src/server.js",
+  "private": true,
+  "scripts": {
+    "start": "node src/server.js",
+    "smoke-test": "node test/smoke-test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^5.1.0",
+    "mssql": "^12.0.0"
+  },
+  "optionalDependencies": {
+    "msnodesqlv8": "^5.0.0"
+  }
+}

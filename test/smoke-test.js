@@ -1,0 +1,185 @@
+/*
+ * Smoke test: plays a short made-up match through the API and checks the numbers.
+ * It WRITES data, so it only runs against a database whose name ends in "Test" (e.g. DB_DATABASE=ISPL_ApiTest).
+ * Build that database from the sql/ scripts first (see api/README.md). Run: npm run smoke-test
+ */
+const assert = require('assert/strict');
+const config = require('../src/config');
+
+if (!/test$/i.test(config.db.database)) {
+  console.error(`Refusing to run: DB_DATABASE is "${config.db.database}". Point it at a throwaway database whose name ends in "Test".`);
+  process.exit(1);
+}
+
+const app = require('../src/app');
+const { close, getPool, query } = require('../src/db');
+
+/** Remove anything a previous run left behind (season 99 only). */
+async function cleanUp() {
+  await query(
+    await getPool(),
+    `DELETE d FROM dbo.Delivery d JOIN dbo.Match m ON m.MatchKey = d.MatchKey WHERE m.SeasonId = 99;
+     DELETE o FROM dbo.InningsOver o JOIN dbo.Match m ON m.MatchKey = o.MatchKey WHERE m.SeasonId = 99;
+     DELETE i FROM dbo.Innings i JOIN dbo.Match m ON m.MatchKey = i.MatchKey WHERE m.SeasonId = 99;
+     DELETE s FROM dbo.MatchSquad s JOIN dbo.Match m ON m.MatchKey = s.MatchKey WHERE m.SeasonId = 99;
+     DELETE FROM dbo.Match WHERE SeasonId = 99;
+     DELETE FROM dbo.Squad WHERE SeasonId = 99;`
+  );
+}
+
+let baseUrl;
+async function call(method, path, body, expectStatus) {
+  const res = await fetch(baseUrl + path, {
+    method,
+    headers: { 'Content-Type': 'application/json', 'X-API-Key': config.apiKey },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => null);
+  if (expectStatus ? res.status !== expectStatus : res.status >= 400)
+    throw new Error(`${method} ${path} -> ${res.status} ${JSON.stringify(json)}`);
+  return json;
+}
+const step = (msg) => console.log(`  ok  ${msg}`);
+
+async function main() {
+  const server = app.listen(0);
+  baseUrl = `http://127.0.0.1:${server.address().port}/api`;
+  try {
+    await cleanUp();
+    const M = 'T99-M01';
+    const I1 = `/matches/${M}/innings/1`;
+    const I2 = `/matches/${M}/innings/2`;
+
+    // ---------------------------------------------------------- set-up
+    await call('GET', '/health');
+    await call('POST', '/seasons', { seasonId: 99, seasonCode: 'T99', seasonYear: 2027, fiftyFiftyCutoff: 10 });
+    await call('POST', '/teams', [
+      { teamId: 'TA', teamName: 'Test Alphas', firstSeasonId: 99 },
+      { teamId: 'TB', teamName: 'Test Betas', firstSeasonId: 99, aliases: ['Betas'] },
+    ]);
+    const venue = await call('POST', '/venues', { venueName: 'Test Ground' });
+    const A = [9001, 9002, 9003, 9004, 9005, 9006];
+    const B = [9101, 9102, 9103, 9104, 9105, 9106];
+    await call('POST', '/players', [
+      { playerId: 0, playerName: 'Unknown Player' },
+      ...A.map((id) => ({ playerId: id, playerName: `Alpha ${id}` })),
+      ...B.map((id) => ({ playerId: id, playerName: `Beta ${id}` })),
+    ]);
+    await call('POST', '/seasons/99/squads', [...A.map((p) => ({ playerId: p, teamId: 'TA' })), ...B.map((p) => ({ playerId: p, teamId: 'TB' }))]);
+    step('season, teams, venue, players, season squads');
+
+    await call('POST', '/matches', {
+      matchKey: M, seasonId: 99, matchNo: '1', stage: 'League', matchDate: '2027-01-10', startTime: '19:30',
+      venueId: venue.VenueId, team1Id: 'TA', team2Id: 'TB', tossWinnerId: 'TA', tossDecision: 'bowl',
+    });
+    await call('PUT', `/matches/${M}/squads/TA`, A.map((p, i) => ({ playerId: p, battingOrder: i + 1, isCaptain: i === 0, isWicketKeeper: i === 1 })));
+    await call('PUT', `/matches/${M}/squads/TB`, B.map((p, i) => ({ playerId: p, battingOrder: i + 1, isCaptain: i === 0, isWicketKeeper: i === 1 })));
+    // TB bats first, so the API should swap Team1/Team2.
+    await call('POST', `/matches/${M}/innings`, { inningsNo: 1, battingTeamId: 'TB' });
+    const m = (await call('GET', `/matches/${M}`)).match;
+    assert.equal(m.Team1Id, 'TB');
+    step('match, matchday squads, innings 1 (Team1 swapped to the side batting first)');
+
+    // ---------------------------------------------------------- over 1: extras, free hits, street run, non-striker run out
+    const bat = (striker, nonStriker, extra = {}) => ({ bowlerId: A[5], strikerId: striker, nonStrikerId: nonStriker, ...extra });
+    const o1 = await call('POST', `${I1}/overs`, {});
+    assert.equal(o1.isBowlingPowerplay, 1);
+    const balls1 = [
+      bat(B[0], B[1]),                                                    // 0.1 dot
+      bat(B[0], B[1], { extraType: 'wd', extraRuns: 1 }),                  // wide
+      bat(B[0], B[1], { extraType: 'nb', extraRuns: 1, batRuns: 4, isBoundary: true }), // no ball + 4 -> free hit next
+      bat(B[0], B[1], { extraType: 'wd', extraRuns: 1 }),                  // wide on the free hit -> free hit continues
+      bat(B[0], B[1], { batRuns: 1 }),                                     // 0.2 free hit, 1 run
+      bat(B[1], B[0], { batRuns: 6, isBoundary: true }),                   // 0.3 six
+      bat(B[1], B[0], { batRuns: 9 }),                                     // 0.4 street run
+      bat(B[1], B[0], { extraType: 'lb', extraRuns: 1 }),                  // 0.5 leg bye
+      bat(B[0], B[1], { batRuns: 1, wicket: { dismissalType: 'Run out', playerOutId: B[1], fielderId: A[2] } }), // 0.6 non-striker run out
+    ];
+    let last;
+    for (const b of balls1) last = await call('POST', `${I1}/balls`, b, 201);
+    const d1 = await call('GET', `${I1}/balls`);
+    assert.deepEqual(d1.map((d) => Number(d.BallLabel)), [0.1, 0.2, 0.2, 0.2, 0.2, 0.3, 0.4, 0.5, 0.6]);
+    assert.deepEqual(d1.map((d) => d.IsFreeHit ? 1 : 0), [0, 0, 0, 1, 1, 0, 0, 0, 0]);
+    assert.equal(d1[6].IsStreetRun ? 1 : 0, 1);
+    assert.equal(last.live.TeamScore ?? last.ball.TeamScore, 25);
+    assert.equal(last.ball.TeamWickets, 1);
+    step('over 1: labels, free hits, street run, run out -> 25/1');
+
+    // 7th legal ball is refused without allowExtraBall
+    await call('POST', `${I1}/balls`, bat(B[0], B[2]), 409);
+    step('7th legal ball refused (409)');
+
+    // ---------------------------------------------------------- correction that changes free hits
+    await call('PUT', `${I1}/balls/3`, bat(B[0], B[1], { extraType: 'wd', extraRuns: 5 }));
+    let d = await call('GET', `${I1}/balls`);
+    assert.deepEqual(d.map((x) => x.IsFreeHit ? 1 : 0), [0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    await call('PUT', `${I1}/balls/3`, balls1[2]);
+    d = await call('GET', `${I1}/balls`);
+    assert.deepEqual(d.map((x) => x.IsFreeHit ? 1 : 0), [0, 0, 0, 1, 1, 0, 0, 0, 0]);
+    step('edit ball 3 (nb -> wd) recalculates free hits, and back again');
+
+    // ---------------------------------------------------------- over 2: 50-50 over
+    await call('POST', `${I1}/overs`, { isFiftyFiftyOver: true });
+    for (let i = 0; i < 6; i++) last = await call('POST', `${I1}/balls`, { bowlerId: A[4], strikerId: i % 2 ? B[2] : B[0], nonStrikerId: i % 2 ? B[0] : B[2], batRuns: 1 }, 201);
+    let adj = await call('PUT', `${I1}/overs/2/adjustment`, {});
+    assert.equal(adj.rawRuns, 6);
+    assert.equal(adj.adjustmentRuns, -3);
+    const corrected = await call('PUT', `${I1}/balls/${last.ball.SeqNo - 5}`, { bowlerId: A[4], strikerId: B[0], nonStrikerId: B[2], batRuns: 4, isBoundary: true });
+    assert.ok(corrected.warning && /cleared/.test(corrected.warning), 'stale 50-50 adjustment should be cleared');
+    adj = await call('PUT', `${I1}/overs/2/adjustment`, {});
+    assert.equal(adj.rawRuns, 9);
+    assert.equal(adj.adjustmentRuns, -4);
+    let live = (await call('GET', `/matches/${M}/live`))[0];
+    assert.equal(live.TeamScore ?? live.Runs, 30);
+    step('over 2 (50-50): -3, edit clears it, re-saved as -4 -> 30/1');
+
+    // ---------------------------------------------------------- undo
+    await call('POST', `${I1}/overs`, {});
+    await call('POST', `${I1}/balls`, { bowlerId: A[5], strikerId: B[0], nonStrikerId: B[2], batRuns: 2 }, 201);
+    const undo = await call('DELETE', `${I1}/balls/last`);
+    assert.equal(undo.removed.OverNo, 3);
+    const balls = await call('GET', `${I1}/balls?sinceSeq=15`);
+    assert.equal(balls.length, 0);
+    step('undo last ball');
+
+    // ---------------------------------------------------------- innings 2 and result
+    const inn2 = await call('POST', `/matches/${M}/innings`, { inningsNo: 2, battingTeamId: 'TA' });
+    assert.equal(inn2.target, 31);
+    await call('POST', `${I2}/overs`, {});
+    const bowlB = (striker, nonStriker, extra = {}) => ({ bowlerId: B[5], strikerId: striker, nonStrikerId: nonStriker, ...extra });
+    await call('POST', `${I2}/balls`, bowlB(A[0], A[1], { batRuns: 4, isBoundary: true }), 201);
+    const w = await call('POST', `${I2}/balls`, bowlB(A[0], A[1], { wicket: { dismissalType: 'Caught', fielderId: 0 } }), 201);
+    assert.equal(w.ball.TeamWickets, 1);
+    assert.equal(w.ball.RunsNeeded, 27);
+    await call('POST', `${I2}/balls`, bowlB(A[2], A[1], { batRuns: 9 }), 201);
+    step('innings 2: target 31, catch by Unknown Player, street run');
+
+    // Players not in the matchday squad are refused
+    await call('POST', `${I2}/balls`, bowlB(A[2], 9999), 400);
+    step('unknown non-striker refused (400)');
+
+    await call('PUT', `/matches/${M}/result`, {
+      officialTeam1Runs: 30, officialTeam1Wickets: 1, officialTeam1Overs: 2,
+      officialTeam2Runs: 13, officialTeam2Wickets: 1, officialTeam2Overs: 0.3,
+      winnerId: 'TB', resultType: 'Runs', winMargin: 17, resultText: 'Test Betas won by 17 runs',
+    });
+    const recon = await call('GET', `/matches/${M}/reconciliation`);
+    assert.deepEqual(recon.map((r) => [r.RunsDiff, r.WicketsDiff]), [[0, 0], [0, 0]]);
+    const card = await call('GET', `/matches/${M}/scorecard`);
+    assert.equal(card[0].batting.find((r) => r.PlayerId === B[1]).HowOut.startsWith('run out'), true);
+    const squads = await call('GET', `/matches/${M}/squads`);
+    assert.equal(squads.find((r) => r.PlayerId === A[2]).DidField, true);
+    step('result saved, reconciliation 0/0, scorecard and squad flags');
+
+    console.log('\nSmoke test passed.');
+  } finally {
+    server.close();
+    await close();
+  }
+}
+
+main().catch((err) => {
+  console.error('\nSmoke test FAILED:', err.message);
+  process.exitCode = 1;
+  close().catch(() => {});
+});
