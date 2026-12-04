@@ -10,6 +10,7 @@ function poolConfig() {
     const server = db.port ? `${db.server},${db.port}` : db.server;
     return {
       connectionString: `Driver={${db.odbcDriver}};Server=${server};Database=${db.database};Trusted_Connection=yes;`,
+      requestTimeout: 60000,
     };
   }
   return {
@@ -19,6 +20,7 @@ function poolConfig() {
     user: db.user,
     password: db.password,
     options: { encrypt: db.encrypt, trustServerCertificate: db.trustServerCertificate },
+    requestTimeout: 60000, // the first query after a restart compiles the views and can take ~12s
     pool: { max: 10, min: 0, idleTimeoutMillis: 30000 },
   };
 }

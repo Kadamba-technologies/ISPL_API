@@ -86,4 +86,45 @@ router.get('/matches/:matchKey/reconciliation', async (req, res) => {
   res.json(await run('SELECT * FROM dbo.vw_InningsReconciliation WHERE MatchKey = @matchKey ORDER BY InningsNo', { matchKey: req.params.matchKey }));
 });
 
+/**
+ * GET /matches/:matchKey/full  -  everything stored for one match, for checking what the app has sent:
+ * match row, both squads, and per innings: totals, live state, overs, every ball, batting and bowling cards,
+ * and the reconciliation against the official result.
+ */
+router.get('/matches/:matchKey/full', async (req, res) => {
+  const p = { matchKey: req.params.matchKey };
+  const [match] = await run('SELECT * FROM dbo.Match WHERE MatchKey = @matchKey', p);
+  if (!match) throw notFound(`Match ${p.matchKey} not found`);
+  const [squads, innings, summary, live, overs, balls, batting, bowling, recon] = await Promise.all([
+    run(
+      `SELECT ms.*, pl.PlayerName FROM dbo.MatchSquad ms JOIN dbo.Player pl ON pl.PlayerId = ms.PlayerId
+       WHERE ms.MatchKey = @matchKey ORDER BY ms.TeamId, ms.BattingOrder`,
+      p
+    ),
+    run('SELECT * FROM dbo.Innings WHERE MatchKey = @matchKey ORDER BY InningsNo', p),
+    run('SELECT * FROM dbo.vw_InningsSummary WHERE MatchKey = @matchKey', p),
+    run('SELECT * FROM dbo.vw_LiveInningsState WHERE MatchKey = @matchKey', p),
+    run('SELECT * FROM dbo.vw_OverSummary WHERE MatchKey = @matchKey ORDER BY InningsNo, OverNo', p),
+    run('SELECT * FROM dbo.vw_DeliveryDetail WHERE MatchKey = @matchKey ORDER BY InningsNo, SeqNo', p),
+    run('SELECT * FROM dbo.vw_BattingScorecard WHERE MatchKey = @matchKey ORDER BY InningsNo, BattingOrder', p),
+    run('SELECT * FROM dbo.vw_BowlingScorecard WHERE MatchKey = @matchKey ORDER BY InningsNo, BowlerId', p),
+    run('SELECT * FROM dbo.vw_InningsReconciliation WHERE MatchKey = @matchKey ORDER BY InningsNo', p),
+  ]);
+  const of = (rows, n) => rows.filter((r) => r.InningsNo === n);
+  res.json({
+    match,
+    squads,
+    innings: innings.map((i) => ({
+      ...i,
+      summary: of(summary, i.InningsNo)[0] || null,
+      live: of(live, i.InningsNo)[0] || null,
+      overs: of(overs, i.InningsNo),
+      balls: of(balls, i.InningsNo),
+      batting: of(batting, i.InningsNo),
+      bowling: of(bowling, i.InningsNo),
+    })),
+    reconciliation: recon,
+  });
+});
+
 module.exports = router;

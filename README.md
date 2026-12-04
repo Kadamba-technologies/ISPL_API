@@ -140,12 +140,14 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | GET | `/matches/:matchKey/innings/:n/overs` | Over-by-over summary |
 | POST | `/matches/:matchKey/innings/:n/balls` | Record the next ball |
 | GET | `/matches/:matchKey/innings/:n/balls?sinceSeq=N` | Balls after N (for a feed) |
+| GET | `/matches/:matchKey/innings/:n/balls/:seqNo` | One ball: `stored` (exactly as saved) + `detail` (names, score after it) |
 | PUT | `/matches/:matchKey/innings/:n/balls/:seqNo` | Correct a ball |
 | DELETE | `/matches/:matchKey/innings/:n/balls/last` | Undo the last ball |
 | GET | `/matches/:matchKey/live` | Live state of each innings |
 | GET | `/matches/:matchKey/scorecard` | Batting and bowling cards |
 | PUT | `/matches/:matchKey/result` | Official totals, winner, margin, man of the match |
 | GET | `/matches/:matchKey/reconciliation` | Ball totals vs official totals |
+| GET | `/matches/:matchKey/full` | Everything stored for the match: squads, and per innings totals, overs, every ball, scorecards |
 
 Errors come back as `{ "error": "...", "details": ... }`:
 - `400` for bad input, such as a player not in the squad, a wrong dismissal type or runs out of range.

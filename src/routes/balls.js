@@ -144,4 +144,20 @@ router.get(base, async (req, res) => {
   res.json(rows);
 });
 
+/**
+ * GET /matches/:matchKey/innings/:inningsNo/balls/:seqNo  -  one ball, to check what was saved.
+ * stored = the Delivery row exactly as written; detail = the same ball with names, score, target etc.
+ */
+router.get(`${base}/:seqNo`, async (req, res) => {
+  const params = { matchKey: req.params.matchKey, inningsNo: Number(req.params.inningsNo), seqNo: Number(req.params.seqNo) };
+  const pool = await getPool();
+  const where = 'WHERE MatchKey = @matchKey AND InningsNo = @inningsNo AND SeqNo = @seqNo';
+  const [[stored], [detail]] = await Promise.all([
+    query(pool, `SELECT * FROM dbo.Delivery ${where}`, params),
+    query(pool, `SELECT * FROM dbo.vw_DeliveryDetail ${where}`, params),
+  ]);
+  if (!stored) throw notFound(`Ball ${params.seqNo} of ${params.matchKey} innings ${params.inningsNo} not found`);
+  res.json({ stored, detail });
+});
+
 module.exports = router;
