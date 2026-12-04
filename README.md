@@ -169,7 +169,7 @@ $env:DB_DATABASE='ISPL_ApiTest'; npm run smoke-test
 ```
 
 The build script recreates an empty `ISPL_ApiTest` with Windows authentication, from the database project's `sql/` scripts
-(02, 03, 05 and 06). It looks for them in `..\..\sql`; if they're elsewhere, pass `-SqlDir C:\path\to\sql`.
+(02, 03, 05, 06 and 07). It looks for them in `..\..\sql`; if they're elsewhere, pass `-SqlDir C:\path\to\sql`.
 Drop that database when you're done.
 
 ## Not handled yet
