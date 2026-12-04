@@ -171,6 +171,18 @@ async function main() {
     assert.equal(squads.find((r) => r.PlayerId === A[2]).DidField, true);
     step('result saved, reconciliation 0/0, scorecard and squad flags');
 
+    // Read-back: one ball (the non-striker run out = ball 9 of innings 1) and the whole match
+    const one = await call('GET', `${I1}/balls/9`);
+    assert.equal(one.stored.PlayerOutId, B[1]);
+    assert.equal(one.ballByBall.length, 2);
+    assert.equal(one.detail.TeamScore, 25);
+    await call('GET', `${I1}/balls/999`, undefined, 404);
+    const full = await call('GET', `/matches/${M}/full`);
+    assert.equal(full.innings.length, 2);
+    assert.equal(full.innings[0].balls.length, 15);
+    assert.equal(full.innings[0].summary.Runs, 30);
+    step('read back one ball (2 vw_ballbyball rows for the non-striker run out) and the full match');
+
     console.log('\nSmoke test passed.');
   } finally {
     server.close();

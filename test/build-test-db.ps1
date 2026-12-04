@@ -21,7 +21,7 @@ function Invoke-Sql([string[]]$SqlArgs) {
 Write-Host "Recreating $Database on $Server"
 Invoke-Sql @('-Q', "IF DB_ID(N'$Database') IS NOT NULL BEGIN ALTER DATABASE [$Database] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [$Database]; END; CREATE DATABASE [$Database];")
 
-foreach ($f in '02_create_tables', '03_create_views', '05_create_live_views', '06_seed_lookups') {
+foreach ($f in '02_create_tables', '03_create_views', '05_create_live_views', '06_seed_lookups', '07_create_vw_ballbyball') {
     $text = Get-Content (Join-Path $sqlDir "$f.sql") -Raw -Encoding UTF8
     $text = $text -replace '(?m)^USE ISPL;', "USE [$Database];"
     if ($f -eq '06_seed_lookups') { $text = "USE [$Database];`r`n" + $text }

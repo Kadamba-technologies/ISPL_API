@@ -140,7 +140,7 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | GET | `/matches/:matchKey/innings/:n/overs` | Over-by-over summary |
 | POST | `/matches/:matchKey/innings/:n/balls` | Record the next ball |
 | GET | `/matches/:matchKey/innings/:n/balls?sinceSeq=N` | Balls after N (for a feed) |
-| GET | `/matches/:matchKey/innings/:n/balls/:seqNo` | One ball: `stored` (exactly as saved) + `detail` (names, score after it) |
+| GET | `/matches/:matchKey/innings/:n/balls/:seqNo` | One ball: `stored` (exactly as saved), `ballByBall` (its `vw_ballbyball` rows) and `detail` (names, score after it) |
 | PUT | `/matches/:matchKey/innings/:n/balls/:seqNo` | Correct a ball |
 | DELETE | `/matches/:matchKey/innings/:n/balls/last` | Undo the last ball |
 | GET | `/matches/:matchKey/live` | Live state of each innings |
