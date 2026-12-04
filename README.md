@@ -63,6 +63,9 @@ feed IDs. Player `0` is "Unknown Player" and is only allowed as a fielder.
    - `POST /api/venues`
 2. **Create the match** with `POST /api/matches`.
 3. **Send each matchday squad** with `PUT /api/matches/S4-M01/squads/MM`. Send one for each team, with batting order, captain and keeper.
+   Pick the players from `GET /api/seasons/4/squads?teamId=MM`. Every player must be in that team's season squad; anyone
+   who isn't (a late signing) is added first with `POST /api/seasons/4/squads/MM/players`
+   (`{ "playerId": "ISPL1364389", "playerName": "...", "playingRole": "Batsman", "battingHand": "Right Handed", "bowlingStyle": "Right Arm Fast" }`).
 4. **Start innings 1** with `POST /api/matches/S4-M01/innings` and `{ "inningsNo": 1, "battingTeamId": "MM" }`.
 5. **For each over:**
    1. Start it with `POST .../innings/1/overs`. Add `{ "isFiftyFiftyOver": true }` or the other over flags if they apply.
@@ -129,6 +132,9 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | POST | `/teams`, `/players` | Add/update, with `aliases` |
 | POST | `/venues` | Add if new; returns `VenueId` |
 | POST | `/seasons/:seasonId/squads` | `[{ playerId, teamId }]` |
+| GET | `/teams` | All teams with their other names |
+| GET | `/seasons/:seasonId/squads?teamId=MM` | A team's season squad with player details, to pick the matchday XI from |
+| POST | `/seasons/:seasonId/squads/:teamId/players` | Add a player to a team's season squad, creating the player if the ID is new (late signing) |
 | GET / POST | `/matches` | List (`?seasonId=4`) / create |
 | GET / PATCH | `/matches/:matchKey` | Match with innings totals / update toss, venue, time |
 | PUT | `/matches/:matchKey/squads/:teamId` | Replace a team's matchday squad |

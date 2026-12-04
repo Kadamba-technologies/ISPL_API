@@ -84,6 +84,20 @@ router.put('/matches/:matchKey/squads/:teamId', async (req, res) => {
   await withTransaction(async (tx) => {
     const m = await loadMatch(tx, matchKey, true);
     if (![m.Team1Id, m.Team2Id].includes(teamId)) throw badRequest(`${teamId} is not playing in ${matchKey}`);
+    // Every player must be in this team's squad for the match's season.
+    const ids = items.map((p) => p.playerId);
+    const inSquad = await query(
+      tx,
+      `SELECT PlayerId, TeamId FROM dbo.Squad WHERE SeasonId = @seasonId AND PlayerId IN (${ids.map((_, i) => '@squadPlayer' + i).join(',')})`,
+      Object.assign({ seasonId: m.SeasonId }, ...ids.map((id, i) => ({ ['squadPlayer' + i]: id })))
+    );
+    const squadTeam = Object.fromEntries(inSquad.map((r) => [r.PlayerId, r.TeamId]));
+    const missing = ids.filter((id) => squadTeam[id] !== teamId).map((id) => ({ playerId: id, seasonSquadTeam: squadTeam[id] || null }));
+    if (missing.length)
+      throw badRequest(
+        `${missing.length} player(s) are not in ${teamId}'s season ${m.SeasonId} squad. Add them first with POST /api/seasons/${m.SeasonId}/squads/${teamId}/players`,
+        missing
+      );
     const keep = new Set(items.map((p) => p.playerId));
     const existing = await query(tx, 'SELECT PlayerId, TookPart FROM dbo.MatchSquad WITH (UPDLOCK) WHERE MatchKey = @matchKey AND TeamId = @teamId', { matchKey, teamId });
     const blocked = existing.filter((r) => !keep.has(r.PlayerId) && r.TookPart);

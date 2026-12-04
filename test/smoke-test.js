@@ -72,7 +72,23 @@ async function main() {
       matchKey: M, seasonId: 99, matchNo: '1', stage: 'League', matchDate: '2027-01-10', startTime: '19:30',
       venueId: venue.VenueId, team1Id: 'TA', team2Id: 'TB', tossWinnerId: 'TA', tossDecision: 'bowl',
     });
-    await call('PUT', `/matches/${M}/squads/TA`, A.map((p, i) => ({ playerId: p, battingOrder: i + 1, isCaptain: i === 0, isWicketKeeper: i === 1 })));
+    // Picking the XI: teams and season squads come from the API; a player outside the squad is refused until added.
+    const teams = await call('GET', '/teams');
+    assert.ok(teams.find((t) => t.TeamId === 'TB').aliases.includes('Betas'));
+    assert.equal((await call('GET', '/seasons/99/squads?teamId=TA')).length, 6);
+    const sheetA = [...A.map((p, i) => ({ playerId: p, battingOrder: i + 1, isCaptain: i === 0, isWicketKeeper: i === 1 })), { playerId: 9200, battingOrder: 7 }];
+    const refused = await call('PUT', `/matches/${M}/squads/TA`, sheetA, 400);
+    assert.deepEqual(refused.details, [{ playerId: 9200, seasonSquadTeam: null }]);
+    const added = await call('POST', '/seasons/99/squads/TA/players', {
+      playerId: 'ISPL9200', playerName: 'Late  Signing', playingRole: 'All Rounder', battingHand: 'Left Handed', bowlingStyle: 'Left Arm Spinner',
+    }, 201);
+    assert.equal(added.addedToSquad, true);
+    assert.equal(added.player.PlayerId, 9200);
+    assert.deepEqual([added.player.PlayingRole, added.player.BattingHand, added.player.BowlingStyle, added.player.PaceOrSpin], ['All-Rounder', 'LHB', 'LA spin', 'Spin']);
+    await call('POST', '/seasons/99/squads/TB/players', { playerId: 9200 }, 409); // in TA's squad: moving needs moveFromOtherTeam
+    assert.equal((await call('GET', '/seasons/99/squads?teamId=TA')).length, 7);
+    await call('PUT', `/matches/${M}/squads/TA`, sheetA);
+    step('teams + season squad read back; non-squad player refused, added via ISPL ID, then accepted');
     await call('PUT', `/matches/${M}/squads/TB`, B.map((p, i) => ({ playerId: p, battingOrder: i + 1, isCaptain: i === 0, isWicketKeeper: i === 1 })));
     // TB bats first, so the API should swap Team1/Team2.
     await call('POST', `/matches/${M}/innings`, { inningsNo: 1, battingTeamId: 'TB' });
