@@ -190,6 +190,12 @@ async function main() {
     const to = await call('POST', `${I2}/balls`, bowlB(A[5], A[3], { wicket: { dismissalType: 'Timed out', playerOutId: A[4] } }), 201);
     assert.equal(to.ball.TeamWickets, 4);
     assert.equal(to.ball.TeamScore, 13);
+    // vw_ballbyball: the ball's own row (team wicket) plus a row for the timed-out batter.
+    const toRows = (await call('GET', `${I2}/balls/${to.ball.SeqNo}`)).ballByBall;
+    assert.equal(toRows.length, 2);
+    const toRow = toRows.find((r) => r.StrikerID === A[4]);
+    assert.deepEqual([toRow.NonStrikerID, toRow.BatWkts, toRow.TeamWkts, toRow.DismissalType], [A[3], 1, 0, 'Timed out']);
+    assert.equal(toRows.find((r) => r.StrikerID === A[5]).TeamWkts, 1);
     step('obstructing the field (non-striker), hit the ball twice (striker only), timed out (incoming batter) -> 13/4');
 
     await call('PUT', `/matches/${M}/result`, {
