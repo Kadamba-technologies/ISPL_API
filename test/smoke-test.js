@@ -158,6 +158,13 @@ async function main() {
     assert.equal(balls.length, 0);
     step('undo last ball');
 
+    // Undo back into over 2: over 3 is now empty, so it can be removed; over 2 still has balls, so it can't.
+    const ovDel = await call('DELETE', `${I1}/overs/last`);
+    assert.deepEqual(ovDel, { removedOverNo: 3, currentOverNo: 2 });
+    await call('DELETE', `${I1}/overs/last`, undefined, 409);
+    assert.equal((await call('GET', `${I1}/overs`)).length, 2);
+    step('delete the empty last over; an over with balls is refused (409)');
+
     // ---------------------------------------------------------- innings 2 and result
     const inn2 = await call('POST', `/matches/${M}/innings`, { inningsNo: 2, battingTeamId: 'TA' });
     assert.equal(inn2.target, 31);
@@ -174,15 +181,30 @@ async function main() {
     await call('POST', `${I2}/balls`, bowlB(A[2], 9999), 400);
     step('unknown non-striker refused (400)');
 
+    // The three newer dismissals: none is the bowler's wicket.
+    await call('POST', `${I2}/balls`, bowlB(A[2], A[1], { wicket: { dismissalType: 'Obstructing field', playerOutId: A[1] } }), 201);
+    await call('POST', `${I2}/balls`, bowlB(A[2], A[3], { wicket: { dismissalType: 'Hit the ball twice', playerOutId: A[3] } }), 400);
+    await call('POST', `${I2}/balls`, bowlB(A[2], A[3], { wicket: { dismissalType: 'Hit the ball twice' } }), 201);
+    await call('POST', `${I2}/balls`, bowlB(A[5], A[3], { wicket: { dismissalType: 'Timed out' } }), 400); // needs the incoming batter
+    await call('POST', `${I2}/balls`, bowlB(A[5], A[3], { wicket: { dismissalType: 'Timed out', playerOutId: B[2] } }), 400); // not a batter
+    const to = await call('POST', `${I2}/balls`, bowlB(A[5], A[3], { wicket: { dismissalType: 'Timed out', playerOutId: A[4] } }), 201);
+    assert.equal(to.ball.TeamWickets, 4);
+    assert.equal(to.ball.TeamScore, 13);
+    step('obstructing the field (non-striker), hit the ball twice (striker only), timed out (incoming batter) -> 13/4');
+
     await call('PUT', `/matches/${M}/result`, {
       officialTeam1Runs: 30, officialTeam1Wickets: 1, officialTeam1Overs: 2,
-      officialTeam2Runs: 13, officialTeam2Wickets: 1, officialTeam2Overs: 0.3,
+      officialTeam2Runs: 13, officialTeam2Wickets: 4, officialTeam2Overs: 1,
       winnerId: 'TB', resultType: 'Runs', winMargin: 17, resultText: 'Test Betas won by 17 runs',
     });
     const recon = await call('GET', `/matches/${M}/reconciliation`);
     assert.deepEqual(recon.map((r) => [r.RunsDiff, r.WicketsDiff]), [[0, 0], [0, 0]]);
     const card = await call('GET', `/matches/${M}/scorecard`);
     assert.equal(card[0].batting.find((r) => r.PlayerId === B[1]).HowOut.startsWith('run out'), true);
+    const howOut = (id) => card[1].batting.find((r) => r.PlayerId === id).HowOut;
+    assert.deepEqual([howOut(A[1]), howOut(A[2]), howOut(A[4])], ['obstructing field', 'hit the ball twice', 'timed out']);
+    assert.equal(card[1].bowling.find((r) => r.BowlerId === B[5]).Wickets, 1); // only the catch
+    step('scorecard: how out for the newer dismissals; bowler credited with the catch only');
     const squads = await call('GET', `/matches/${M}/squads`);
     assert.equal(squads.find((r) => r.PlayerId === A[2]).DidField, true);
     step('result saved, reconciliation 0/0, scorecard and squad flags');
@@ -198,6 +220,14 @@ async function main() {
     assert.equal(full.innings[0].balls.length, 15);
     assert.equal(full.innings[0].summary.Runs, 30);
     step('read back one ball (2 vw_ballbyball rows for the non-striker run out) and the full match');
+
+    // Super overs: 3-4, and a second pair 5-6 if the first is tied; 7 is refused.
+    for (const [n, team] of [[3, 'TA'], [4, 'TB'], [5, 'TB'], [6, 'TA']]) {
+      const so = await call('POST', `/matches/${M}/innings`, { inningsNo: n, battingTeamId: team }, 201);
+      assert.equal(so.isSuperOver, true);
+    }
+    await call('POST', `/matches/${M}/innings`, { inningsNo: 7, battingTeamId: 'TB' }, 400);
+    step('two super overs (innings 3-6); innings 7 refused (400)');
 
     console.log('\nSmoke test passed.');
   } finally {

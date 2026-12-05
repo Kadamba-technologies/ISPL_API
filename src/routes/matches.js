@@ -134,7 +134,8 @@ router.post('/matches/:matchKey/innings', async (req, res) => {
   const body = req.body || {};
   need(body, ['inningsNo', 'battingTeamId']);
   const inningsNo = Number(body.inningsNo);
-  if (![1, 2, 3, 4].includes(inningsNo)) throw badRequest('inningsNo must be 1-4 (3 and 4 are a super over)');
+  // 1-2 the match; 3-4 a super over; 5-6 a second super over if the first is tied (the database allows up to 6).
+  if (![1, 2, 3, 4, 5, 6].includes(inningsNo)) throw badRequest('inningsNo must be 1-6 (3 and 4 are a super over, 5 and 6 a second super over)');
   const isSuperOver = body.isSuperOver ?? inningsNo >= 3;
 
   const result = await withTransaction(async (tx) => {
@@ -231,6 +232,36 @@ router.patch('/matches/:matchKey/innings/:inningsNo/overs/:overNo', async (req, 
   );
   if (!rows.length) throw notFound('Over not found');
   res.json(rows[0]);
+});
+
+/**
+ * DELETE /matches/:matchKey/innings/:inningsNo/overs/last
+ * Removes the latest over, only if it has no balls (undo its balls first with DELETE .../balls/last).
+ * For when the scorer undoes back into the previous over after the next over was started.
+ */
+router.delete('/matches/:matchKey/innings/:inningsNo/overs/last', async (req, res) => {
+  const { matchKey } = req.params;
+  const inningsNo = Number(req.params.inningsNo);
+  const result = await withTransaction(async (tx) => {
+    await loadInnings(tx, matchKey, inningsNo);
+    const [last] = await query(
+      tx,
+      `SELECT TOP (1) o.OverNo, (SELECT COUNT(*) FROM dbo.Delivery d WHERE d.MatchKey = o.MatchKey AND d.InningsNo = o.InningsNo
+                                  AND d.OverNo = o.OverNo) AS Balls
+       FROM dbo.InningsOver o WITH (UPDLOCK, HOLDLOCK) WHERE o.MatchKey = @matchKey AND o.InningsNo = @inningsNo ORDER BY o.OverNo DESC`,
+      { matchKey, inningsNo }
+    );
+    if (!last) throw notFound('This innings has no overs');
+    if (last.Balls > 0)
+      throw conflict(`Over ${last.OverNo} still has ${last.Balls} ball(s). Remove them first with DELETE .../balls/last.`);
+    await query(tx, 'DELETE FROM dbo.InningsOver WHERE MatchKey = @matchKey AND InningsNo = @inningsNo AND OverNo = @overNo', {
+      matchKey,
+      inningsNo,
+      overNo: last.OverNo,
+    });
+    return { removedOverNo: last.OverNo, currentOverNo: last.OverNo > 1 ? last.OverNo - 1 : null };
+  });
+  res.json(result);
 });
 
 /**

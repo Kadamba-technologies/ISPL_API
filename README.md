@@ -99,8 +99,13 @@ feed IDs. Player `0` is "Unknown Player" and is only allowed as a fielder.
 | Wicket | `wicket: { dismissalType, playerOutId, fielderId }` |
 
 Wicket details:
-- `dismissalType` is one of: Bowled, Caught, Caught & bowled, LBW, Stumped, Hit wicket, Run out, Retired out.
-- If you leave out `playerOutId`, the striker is out. Only a run out or retired out can dismiss the non-striker.
+- `dismissalType` is one of: Bowled, Caught, Caught & bowled, LBW, Stumped, Hit wicket, Run out, Retired out,
+  Obstructing field, Hit the ball twice, Timed out.
+- If you leave out `playerOutId`, the striker is out. Only a run out, retired out or obstructing the field can dismiss the non-striker.
+  A mankad is a `Run out` of the non-striker.
+- `Timed out` is the incoming batter, who never reaches the crease: send it on the next ball bowled, with `playerOutId`
+  = that batter (not the striker or non-striker of the ball) and no fielder.
+- Run out, retired out, obstructing the field, hit the ball twice and timed out are team wickets but not the bowler's.
 - `fielderId` is needed for Caught, Run out and Stumped. Use `0` if you don't know the fielder.
 - For Caught & bowled, `fielderId` is set to the bowler for you.
 
@@ -116,6 +121,7 @@ Every ball response has:
 | Last ball shouldn't be there | `DELETE .../balls/last` |
 | Over miscounted, a 7th legal ball was bowled | Post it with `"allowExtraBall": true` |
 | Over ended early | Start the next over with `"allowShortPreviousOver": true` |
+| Undid back into the previous over after starting the next | Undo the new over's balls with `DELETE .../balls/last`, then `DELETE .../overs/last` removes the empty over |
 | Wrong over flags | `PATCH .../overs/{overNo}` |
 
 If you change or remove a ball in a 50-50 over whose adjustment is already saved, the API clears that adjustment
@@ -139,9 +145,10 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | GET / PATCH | `/matches/:matchKey` | Match with innings totals / update toss, venue, time |
 | PUT | `/matches/:matchKey/squads/:teamId` | Replace a team's matchday squad |
 | GET | `/matches/:matchKey/squads` | Both squads with DidBat/DidBowl/DidField |
-| POST | `/matches/:matchKey/innings` | Start an innings (3 and 4 are a super over) |
+| POST | `/matches/:matchKey/innings` | Start an innings (3 and 4 are a super over; 5 and 6 a second super over) |
 | POST | `/matches/:matchKey/innings/:n/overs` | Start the next over |
 | PATCH | `/matches/:matchKey/innings/:n/overs/:overNo` | Change over flags |
+| DELETE | `/matches/:matchKey/innings/:n/overs/last` | Remove the latest over, only if it has no balls |
 | PUT | `/matches/:matchKey/innings/:n/overs/:overNo/adjustment` | Save the 50-50 bonus/deduction |
 | GET | `/matches/:matchKey/innings/:n/overs` | Over-by-over summary |
 | POST | `/matches/:matchKey/innings/:n/balls` | Record the next ball |

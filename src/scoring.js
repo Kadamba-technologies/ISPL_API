@@ -4,7 +4,13 @@ const { badRequest, notFound, conflict } = require('./errors');
 
 const EXTRA_TYPES = ['wd', 'nb', 'lb', 'b'];
 const ILLEGAL = new Set(['wd', 'nb']);
-const DISMISSAL_TYPES = ['Bowled', 'Caught', 'Caught & bowled', 'LBW', 'Stumped', 'Hit wicket', 'Run out', 'Retired out'];
+const DISMISSAL_TYPES = [
+  'Bowled', 'Caught', 'Caught & bowled', 'LBW', 'Stumped', 'Hit wicket', 'Run out', 'Retired out',
+  'Obstructing field', 'Hit the ball twice', 'Timed out',
+];
+// Who each dismissal may remove: the striker only (the default), either batter, or (timed out) the incoming batter.
+const EITHER_BATTER = new Set(['Run out', 'Retired out', 'Obstructing field']);
+const TIMED_OUT = 'Timed out';
 const FIELDER_REQUIRED = new Set(['Caught', 'Run out', 'Stumped']);
 const UNKNOWN_PLAYER_ID = 0;
 const TAGS = ['deliveryType', 'ballLength', 'ballLine', 'footwork', 'shot', 'contact', 'fieldRegion', 'fieldSide', 'fieldZone'];
@@ -57,10 +63,18 @@ function normaliseBall(body, streetRunValue) {
   if (b.wicket) {
     const w = b.wicket;
     if (!DISMISSAL_TYPES.includes(w.dismissalType)) throw badRequest(`wicket.dismissalType must be one of: ${DISMISSAL_TYPES.join(', ')}`);
-    if (w.playerOutId === undefined) w.playerOutId = b.strikerId;
-    if (![b.strikerId, b.nonStrikerId].includes(w.playerOutId)) throw badRequest('wicket.playerOutId must be the striker or the non-striker');
-    if (w.dismissalType !== 'Run out' && w.dismissalType !== 'Retired out' && w.playerOutId !== b.strikerId)
-      throw badRequest(`Only a run out or retired out can dismiss the non-striker`);
+    if (w.dismissalType === TIMED_OUT) {
+      // The incoming batter, who never reached the crease: recorded on the next ball bowled.
+      if (!isInt(w.playerOutId)) throw badRequest('wicket.playerOutId is required for Timed out: the incoming batter');
+      if ([b.strikerId, b.nonStrikerId].includes(w.playerOutId))
+        throw badRequest('Timed out is the incoming batter, not the striker or non-striker of this ball');
+      if (w.fielderId !== undefined && w.fielderId !== null) throw badRequest('Timed out has no fielder');
+    } else {
+      if (w.playerOutId === undefined) w.playerOutId = b.strikerId;
+      if (![b.strikerId, b.nonStrikerId].includes(w.playerOutId)) throw badRequest('wicket.playerOutId must be the striker or the non-striker');
+      if (!EITHER_BATTER.has(w.dismissalType) && w.playerOutId !== b.strikerId)
+        throw badRequest(`Only a run out, retired out or obstructing the field can dismiss the non-striker`);
+    }
     if (w.dismissalType === 'Caught & bowled') w.fielderId = w.fielderId ?? b.bowlerId;
     if (FIELDER_REQUIRED.has(w.dismissalType) && !isInt(w.fielderId))
       throw badRequest(`wicket.fielderId is required for ${w.dismissalType} (use ${UNKNOWN_PLAYER_ID} if not known)`);
@@ -109,6 +123,8 @@ async function loadInnings(runner, matchKey, inningsNo) {
 async function checkPlayers(tx, inn, b) {
   const ids = [b.bowlerId, b.strikerId, b.nonStrikerId];
   if (b.wicket && b.wicket.fielderId !== null && b.wicket.fielderId !== UNKNOWN_PLAYER_ID) ids.push(b.wicket.fielderId);
+  const timedOut = b.wicket && b.wicket.dismissalType === TIMED_OUT;
+  if (timedOut) ids.push(b.wicket.playerOutId);
   const rows = await query(
     tx,
     `SELECT PlayerId, TeamId FROM dbo.MatchSquad WHERE MatchKey = @matchKey AND PlayerId IN (${ids.map((_, i) => '@playerId' + i).join(',')})`,
@@ -123,6 +139,7 @@ async function checkPlayers(tx, inn, b) {
   expect(b.nonStrikerId, inn.BattingTeamId, 'Non-striker');
   if (b.wicket && b.wicket.fielderId !== null && b.wicket.fielderId !== UNKNOWN_PLAYER_ID)
     expect(b.wicket.fielderId, inn.BowlingTeamId, 'Fielder');
+  if (timedOut) expect(b.wicket.playerOutId, inn.BattingTeamId, 'Timed-out batter');
 }
 
 /**
