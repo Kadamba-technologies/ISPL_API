@@ -318,6 +318,22 @@ router.put('/matches/:matchKey/result', async (req, res) => {
 });
 
 /**
+ * PUT /matches/:matchKey/lock  { locked: true | false }  -  locks a finished, checked match (dbo.Match.IsLocked, sql/23):
+ * every other write to it is then refused with 423 (see matchLock.js), so no scoring server can change it any more.
+ */
+router.put('/matches/:matchKey/lock', async (req, res) => {
+  const b = req.body || {};
+  if (typeof b.locked !== 'boolean') throw badRequest('locked (true or false) is required');
+  const matchKey = req.params.matchKey;
+  await withTransaction(async (tx) => {
+    const m = await loadMatch(tx, matchKey, true);
+    if (!('IsLocked' in m)) throw badRequest('Match locks need the IsLocked column: run sql/23_add_Match_IsLocked.sql on the database first');
+    await query(tx, 'UPDATE dbo.Match SET IsLocked = @locked WHERE MatchKey = @matchKey', { matchKey, locked: bit(b.locked) });
+  });
+  res.json({ matchKey, locked: b.locked });
+});
+
+/**
  * POST /matches/:matchKey/reset  -  takes a match back to before the first ball, all or nothing: every ball, over and
  * innings, both matchday squads, the toss and the result go. The match itself (teams, date, time, venue, stage) stays,
  * so it can be scored again from the start. For the scoring app's "Reset match" and for test matches.

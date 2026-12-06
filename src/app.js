@@ -25,6 +25,9 @@ app.use('/api', (req, res, next) => {
   res.status(401).json({ error: 'Missing or wrong X-API-Key header' });
 });
 
+/** Locked matches (dbo.Match.IsLocked, sql/23): writes to them are refused with 423. */
+app.use('/api', require('./matchLock').refuseLockedWrites);
+
 app.use('/api', require('./routes/setup'));
 app.use('/api', require('./routes/matches'));
 app.use('/api', require('./routes/balls'));
