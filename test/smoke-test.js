@@ -235,6 +235,16 @@ async function main() {
     await call('POST', `/matches/${M}/innings`, { inningsNo: 7, battingTeamId: 'TB' }, 400);
     step('two super overs (innings 3-6); innings 7 refused (400)');
 
+    // Reset: back to before the first ball; the match itself stays and can be scored again
+    const reset = await call('POST', `/matches/${M}/reset`);
+    assert.equal(reset.removed.innings, 6);
+    assert.equal(reset.removed.balls > 0, true);
+    const after = await call('GET', `/matches/${M}/full`);
+    assert.deepEqual([after.innings.length, after.squads.length, after.match.TossWinnerId, after.match.WinnerId], [0, 0, null, null]);
+    assert.deepEqual([after.match.Team1Id, after.match.Team2Id], [full.match.Team1Id, full.match.Team2Id]);
+    await call('POST', `/matches/NO-SUCH-MATCH/reset`, undefined, 404);
+    step('reset: balls, overs, innings, squads, toss and result gone; the match stays; unknown match 404');
+
     console.log('\nSmoke test passed.');
   } finally {
     server.close();

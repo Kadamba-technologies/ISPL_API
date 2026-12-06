@@ -160,7 +160,27 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | GET | `/matches/:matchKey/scorecard` | Batting and bowling cards |
 | PUT | `/matches/:matchKey/result` | Official totals, winner, margin, man of the match |
 | GET | `/matches/:matchKey/reconciliation` | Ball totals vs official totals |
+| POST | `/matches/:matchKey/reset` | Back to before the first ball: balls, overs, innings, squads, toss and result go; the match stays |
 | GET | `/matches/:matchKey/full` | Everything stored for the match: squads, and per innings totals, overs, every ball, scorecards |
+| GET | `/stats/players?seasonId=3&teamId=MM&playerId=…&overall=true` | Player statistics per season, or combined (see below) |
+
+### Player statistics
+
+`GET /stats/players` gives one row per player per season, with the columns of the ISPL statistics sheet:
+Matches, Innings, NotOut, Runs, BallsFaced, BestScore (`45*` = not out), Hundreds, Fifties, Thirties (innings of 30+),
+Fours, Sixes, BowlerInnings, BallsBowled, RunsConceded, Wickets, BestFigures (`3-20`), DotBowled, Plus3 (innings of
+3+ wickets), Plus5 (5+ wickets) and Catches. Each row also has the team for that season (`TeamId`, `TeamName`) and the
+player's latest team (`CurrentTeamId`, `CurrentTeamName`). Super overs are not counted.
+
+| Query | Meaning |
+|---|---|
+| `seasonId` | One season (`3`) or several (`1,2,3`). All seasons if left out |
+| `teamId` | The team the player was in that season (with `overall`: the player's latest team) |
+| `playerId` | One player, as `1364389` or `ISPL1364389`. An old ID merged into another player finds that player |
+| `overall=true` | One row per player for the chosen seasons combined: counts added up, BestScore and BestFigures the best of those seasons, and `SeasonIds` listing the seasons played |
+
+It needs `sql/14_create_vw_PlayerSeasonStats.sql` on the database (the view and `dbo.usp_PlayerSeasonStats`, which the
+endpoint calls). It takes about a second.
 
 Errors come back as `{ "error": "...", "details": ... }`:
 - `400` for bad input, such as a player not in the squad, a wrong dismissal type or runs out of range.

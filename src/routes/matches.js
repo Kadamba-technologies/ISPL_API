@@ -317,4 +317,34 @@ router.put('/matches/:matchKey/result', async (req, res) => {
   res.json({ updated: fields, reconciliation: recon });
 });
 
+/**
+ * POST /matches/:matchKey/reset  -  takes a match back to before the first ball, all or nothing: every ball, over and
+ * innings, both matchday squads, the toss and the result go. The match itself (teams, date, time, venue, stage) stays,
+ * so it can be scored again from the start. For the scoring app's "Reset match" and for test matches.
+ */
+router.post('/matches/:matchKey/reset', async (req, res) => {
+  const p = { matchKey: req.params.matchKey };
+  const removed = await withTransaction(async (tx) => {
+    await loadMatch(tx, p.matchKey, true);
+    const count = async (sql) => (await query(tx, `${sql}; SELECT @@ROWCOUNT AS n`, p))[0].n;
+    const out = {
+      balls: await count('DELETE FROM dbo.Delivery WHERE MatchKey = @matchKey'),
+      overs: await count('DELETE FROM dbo.InningsOver WHERE MatchKey = @matchKey'),
+      innings: await count('DELETE FROM dbo.Innings WHERE MatchKey = @matchKey'),
+      squadRows: await count('DELETE FROM dbo.MatchSquad WHERE MatchKey = @matchKey'),
+    };
+    await query(
+      tx,
+      `UPDATE dbo.Match SET TossWinnerId = NULL, TossDecision = NULL,
+         OfficialTeam1Runs = NULL, OfficialTeam1Wickets = NULL, OfficialTeam1Overs = NULL,
+         OfficialTeam2Runs = NULL, OfficialTeam2Wickets = NULL, OfficialTeam2Overs = NULL,
+         Target = NULL, WinnerId = NULL, ResultType = NULL, WinMargin = NULL, ResultText = NULL, ManOfMatchId = NULL
+       WHERE MatchKey = @matchKey`,
+      p
+    );
+    return out;
+  });
+  res.json({ reset: p.matchKey, removed });
+});
+
 module.exports = router;
