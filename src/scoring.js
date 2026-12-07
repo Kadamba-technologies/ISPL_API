@@ -57,6 +57,8 @@ function normaliseBall(body, streetRunValue) {
   if (b.extraType === null && b.extraRuns > 0) throw badRequest('extraRuns given without an extraType');
   if (b.extraType === 'wd' && b.batRuns > 0) throw badRequest('A wide cannot have bat runs; put the runs taken in extraRuns');
   if ((b.extraType === 'lb' || b.extraType === 'b') && b.batRuns > 0) throw badRequest('Byes and leg byes cannot have bat runs');
+  // a street run is already a boundary of its own (IsStreetRun, from batRuns): the flag is accepted and ignored there
+  if (b.isBoundary && b.batRuns === streetRunValue) b.isBoundary = false;
   if (b.isBoundary && ![4, 6].includes(b.batRuns)) throw badRequest('isBoundary is only for 4 or 6 bat runs (a street run is recorded as batRuns 9)');
   if (b.batRuns > 6 && b.batRuns !== streetRunValue) throw badRequest(`batRuns above 6 must be a street run (${streetRunValue})`);
 
