@@ -160,6 +160,83 @@ router.put('/matches/:matchKey/impact-subs', async (req, res) => {
   res.json({ matchKey, impactSubs: items.length });
 });
 
+/**
+ * PUT /matches/:matchKey/reviews
+ *   [{ inningsNo, seqNo, reviewType, reviewPlayerId?, teamId?, originalDecision, finalDecision, note? }, ...]
+ * The match's decision reviews (dbo.MatchReview, sql/26): the list replaces what is stored ([] clears them).
+ * seqNo is the ball reviewed (its SeqNo in that innings); the ball must already be recorded. reviewType is the dismissal
+ * or extra reviewed: a dbo.DismissalType ("LBW", "Caught") or a dbo.ExtraType, by code or name ("wd" or "Wide"), any case.
+ * reviewPlayerId, when sent,
+ * must be in the matchday squad, and teamId defaults to his team. Reviews are numbered per innings in ball order.
+ */
+router.put('/matches/:matchKey/reviews', async (req, res) => {
+  const { matchKey } = req.params;
+  const items = req.body;
+  if (!Array.isArray(items)) throw badRequest('Body must be an array of reviews ([] to clear them)');
+  const text = (v, n) => (v === undefined || v === null ? '' : String(v).trim()).slice(0, n);
+  const rows = items.map((r, k) => {
+    need(r, ['inningsNo', 'seqNo', 'reviewType', 'originalDecision', 'finalDecision']);
+    const row = {
+      k,
+      inningsNo: Number(r.inningsNo),
+      seqNo: Number(r.seqNo),
+      reviewType: text(r.reviewType, 30),
+      dismissalType: null,
+      extraType: null,
+      reviewPlayerId: r.reviewPlayerId ? Number(r.reviewPlayerId) : null,
+      teamId: r.teamId || null,
+      originalDecision: text(r.originalDecision, 30),
+      finalDecision: text(r.finalDecision, 30),
+      note: text(r.note, 200) || null,
+    };
+    if (!Number.isInteger(row.inningsNo) || !Number.isInteger(row.seqNo) || row.seqNo < 1) throw badRequest(`Review ${k + 1}: inningsNo and seqNo must be whole numbers`);
+    if (!row.reviewType || !row.originalDecision || !row.finalDecision) throw badRequest(`Review ${k + 1}: reviewType, originalDecision and finalDecision can't be blank`);
+    return row;
+  });
+
+  await withTransaction(async (tx) => {
+    const m = await loadMatch(tx, matchKey, true);
+    const squad = await query(tx, 'SELECT PlayerId, TeamId FROM dbo.MatchSquad WHERE MatchKey = @matchKey', { matchKey });
+    const teamOf = Object.fromEntries(squad.map((r) => [r.PlayerId, r.TeamId]));
+    const balls = await query(tx, 'SELECT InningsNo, SeqNo FROM dbo.Delivery WHERE MatchKey = @matchKey', { matchKey });
+    const dismissals = await query(tx, 'SELECT DismissalType FROM dbo.DismissalType', {});
+    const extras = await query(tx, 'SELECT ExtraType, Description FROM dbo.ExtraType', {});
+    const typeOf = new Map();
+    extras.forEach((e) => [e.ExtraType, e.Description].forEach((n) => typeOf.set(n.toLowerCase(), { extraType: e.ExtraType })));
+    dismissals.forEach((d) => typeOf.set(d.DismissalType.toLowerCase(), { dismissalType: d.DismissalType }));
+    const ballSet = new Set(balls.map((b) => `${b.InningsNo}|${b.SeqNo}`));
+    for (const r of rows) {
+      const at = `Review ${r.k + 1}`;
+      const type = typeOf.get(r.reviewType.toLowerCase());
+      if (!type)
+        throw badRequest(`${at}: reviewType "${r.reviewType}" is not a dismissal or an extra. Use one of: ${dismissals.map((d) => d.DismissalType).concat(extras.map((e) => `${e.Description} (${e.ExtraType})`)).join(', ')}`);
+      Object.assign(r, type);
+      if (!ballSet.has(`${r.inningsNo}|${r.seqNo}`)) throw badRequest(`${at}: innings ${r.inningsNo} of ${matchKey} has no ball ${r.seqNo}: send the ball first`);
+      if (r.reviewPlayerId !== null) {
+        if (!teamOf[r.reviewPlayerId]) throw badRequest(`${at}: player ${r.reviewPlayerId} is not in ${matchKey}'s matchday squads`);
+        if (r.teamId && r.teamId !== teamOf[r.reviewPlayerId]) throw badRequest(`${at}: player ${r.reviewPlayerId} plays for ${teamOf[r.reviewPlayerId]}, not ${r.teamId}`);
+        r.teamId = teamOf[r.reviewPlayerId];
+      }
+      if (r.teamId && ![m.Team1Id, m.Team2Id].includes(r.teamId)) throw badRequest(`${at}: ${r.teamId} is not playing in ${matchKey}`);
+    }
+    rows.sort((a, b) => a.inningsNo - b.inningsNo || a.seqNo - b.seqNo || a.k - b.k);
+    await query(tx, 'DELETE FROM dbo.MatchReview WHERE MatchKey = @matchKey', { matchKey });
+    let inn = 0;
+    let no = 0;
+    for (const r of rows) {
+      no = r.inningsNo === inn ? no + 1 : 1;
+      inn = r.inningsNo;
+      await query(
+        tx,
+        `INSERT INTO dbo.MatchReview (MatchKey, InningsNo, ReviewNo, SeqNo, DismissalType, ExtraType, ReviewPlayerId, TeamId, OriginalDecision, FinalDecision, Note)
+         VALUES (@matchKey, @inningsNo, @reviewNo, @seqNo, @dismissalType, @extraType, @reviewPlayerId, @teamId, @originalDecision, @finalDecision, @note)`,
+        { matchKey, reviewNo: no, ...r }
+      );
+    }
+  });
+  res.json({ matchKey, reviews: rows.length });
+});
+
 /* ---------------------------------------------------------------- innings */
 
 /**
@@ -373,7 +450,7 @@ router.put('/matches/:matchKey/lock', async (req, res) => {
 
 /**
  * POST /matches/:matchKey/reset  -  takes a match back to before the first ball, all or nothing: every ball, over and
- * innings, both matchday squads, the toss and the result go. The match itself (teams, date, time, venue, stage) stays,
+ * innings, both matchday squads, Impact swaps, reviews, the toss and the result go. The match itself (teams, date, time, venue, stage) stays,
  * so it can be scored again from the start. For the scoring app's "Reset match" and for test matches.
  */
 router.post('/matches/:matchKey/reset', async (req, res) => {
@@ -381,7 +458,13 @@ router.post('/matches/:matchKey/reset', async (req, res) => {
   const removed = await withTransaction(async (tx) => {
     await loadMatch(tx, p.matchKey, true);
     const count = async (sql) => (await query(tx, `${sql}; SELECT @@ROWCOUNT AS n`, p))[0].n;
+    // reviews and Impact swaps first (sql/26 and sql/24; either table may not exist yet): reviews point at the innings
+    const opt = (t) => count(`IF OBJECT_ID('dbo.${t}', 'U') IS NOT NULL EXEC sp_executesql N'DELETE FROM dbo.${t} WHERE MatchKey = @m', N'@m varchar(20)', @matchKey`);
+    const reviews = await opt('MatchReview');
+    const impactSubs = await opt('MatchImpactSub');
     const out = {
+      reviews,
+      impactSubs,
       balls: await count('DELETE FROM dbo.Delivery WHERE MatchKey = @matchKey'),
       overs: await count('DELETE FROM dbo.InningsOver WHERE MatchKey = @matchKey'),
       innings: await count('DELETE FROM dbo.Innings WHERE MatchKey = @matchKey'),

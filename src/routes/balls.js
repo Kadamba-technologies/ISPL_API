@@ -127,6 +127,14 @@ router.delete(`${base}/last`, async (req, res) => {
       { matchKey, inningsNo }
     );
     if (!last) throw notFound('This innings has no balls');
+    // a review of the ball goes with it (dbo.MatchReview, sql/26; the table may not exist yet)
+    await query(
+      tx,
+      `IF OBJECT_ID('dbo.MatchReview', 'U') IS NOT NULL
+         EXEC sp_executesql N'DELETE FROM dbo.MatchReview WHERE MatchKey = @m AND InningsNo = @i AND SeqNo = @s',
+           N'@m varchar(20), @i tinyint, @s smallint', @matchKey, @inningsNo, @seqNo`,
+      { matchKey, inningsNo, seqNo: last.SeqNo }
+    );
     await query(tx, 'DELETE FROM dbo.Delivery WHERE MatchKey = @matchKey AND InningsNo = @inningsNo AND SeqNo = @seqNo', { matchKey, inningsNo, seqNo: last.SeqNo });
     await s.refreshSquadFlags(tx, matchKey);
     return { removed: last, warning: await clearStaleAdjustment(tx, matchKey, inningsNo, last.OverNo) };

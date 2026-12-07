@@ -132,11 +132,23 @@ router.get('/matches/:matchKey/full', async (req, res) => {
          WHERE s.MatchKey = @matchKey ORDER BY s.InningsNo, s.TeamId', N'@matchKey varchar(20)', @matchKey`,
     p
   );
+  // Decision reviews (dbo.MatchReview, sql/26): none until that script has been run
+  const reviews = await run(
+    `IF OBJECT_ID('dbo.MatchReview', 'U') IS NOT NULL
+       EXEC sp_executesql N'SELECT r.*, COALESCE(r.DismissalType, x.Description) AS ReviewType, d.BallLabel, p.PlayerName AS ReviewPlayerName
+         FROM dbo.MatchReview r
+         LEFT JOIN dbo.ExtraType x ON x.ExtraType = r.ExtraType
+         LEFT JOIN dbo.Delivery d ON d.MatchKey = r.MatchKey AND d.InningsNo = r.InningsNo AND d.SeqNo = r.SeqNo
+         LEFT JOIN dbo.Player p ON p.PlayerId = r.ReviewPlayerId
+         WHERE r.MatchKey = @matchKey ORDER BY r.InningsNo, r.ReviewNo', N'@matchKey varchar(20)', @matchKey`,
+    p
+  );
   const of = (rows, n) => rows.filter((r) => r.InningsNo === n);
   res.json({
     match,
     squads,
     impactSubs,
+    reviews,
     innings: innings.map((i) => ({
       ...i,
       summary: of(summary, i.InningsNo)[0] || null,

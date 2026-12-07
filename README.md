@@ -145,6 +145,8 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | GET / PATCH | `/matches/:matchKey` | Match with innings totals / update toss, venue, time |
 | PUT | `/matches/:matchKey/squads/:teamId` | Replace a team's matchday squad |
 | GET | `/matches/:matchKey/squads` | Both squads with DidBat/DidBowl/DidField |
+| PUT | `/matches/:matchKey/impact-subs` | Replace the match's Impact Player swaps (`[]` clears them) |
+| PUT | `/matches/:matchKey/reviews` | Replace the match's decision reviews (`[]` clears them; see below) |
 | POST | `/matches/:matchKey/innings` | Start an innings (3 and 4 are a super over; 5 and 6 a second super over) |
 | POST | `/matches/:matchKey/innings/:n/overs` | Start the next over |
 | PATCH | `/matches/:matchKey/innings/:n/overs/:overNo` | Change over flags |
@@ -160,9 +162,30 @@ Every path starts with `/api` and needs the `X-API-Key` header, except `/api/hea
 | GET | `/matches/:matchKey/scorecard` | Batting and bowling cards |
 | PUT | `/matches/:matchKey/result` | Official totals, winner, margin, man of the match |
 | GET | `/matches/:matchKey/reconciliation` | Ball totals vs official totals |
-| POST | `/matches/:matchKey/reset` | Back to before the first ball: balls, overs, innings, squads, toss and result go; the match stays |
-| GET | `/matches/:matchKey/full` | Everything stored for the match: squads, and per innings totals, overs, every ball, scorecards |
+| POST | `/matches/:matchKey/reset` | Back to before the first ball: balls, overs, innings, squads, Impact swaps, reviews, toss and result go; the match stays |
+| GET | `/matches/:matchKey/full` | Everything stored for the match: squads, Impact swaps, reviews, and per innings totals, overs, every ball, scorecards |
 | GET | `/stats/players?seasonId=3&teamId=MM&playerId=…&overall=true` | Player statistics per season, or combined (see below) |
+
+### Decision reviews
+
+`PUT /api/matches/{key}/reviews` sends every review of the match so far; the list replaces what is stored, so send
+it whole each time (`[]` clears them).
+
+```json
+[{ "inningsNo": 1, "seqNo": 14, "reviewType": "LBW", "reviewPlayerId": 1467175,
+   "originalDecision": "Not out", "finalDecision": "Out", "note": "optional" }]
+```
+
+- `seqNo` is the ball reviewed: its `SeqNo` in that innings (every ball response and `/full` give it). Record the ball first.
+- `reviewType` is the dismissal or extra reviewed: a dismissal type (`Bowled`, `LBW`, `Caught`, `Run out`, `Stumped`...)
+  or an extra by code or name (`wd`/`Wide`, `nb`/`No ball`, `b`/`Bye`, `lb`/`Leg bye`), any case. `/full` gives it back as
+  `ReviewType`, with the stored `DismissalType` or `ExtraType` beside it.
+- `originalDecision` and `finalDecision` are free text, up to 30 characters each (`Out`, `Not out`, `Wide`, `Not wide`...).
+- `reviewPlayerId` is optional (leave it out for an umpire's own referral). When sent, he must be in the matchday squad,
+  and `teamId` is filled in from his team. Without a player you can send `teamId` yourself.
+- Reviews are numbered 1, 2, 3... per innings in ball order. `/full` returns them under `reviews`, with `BallLabel`,
+  `ReviewPlayerName` and `IsOverturned` (the final decision differs from the original).
+- Undoing a ball (`DELETE .../balls/last`) removes its reviews too.
 
 ### Player statistics
 
