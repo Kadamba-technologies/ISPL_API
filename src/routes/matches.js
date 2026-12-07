@@ -122,6 +122,44 @@ router.put('/matches/:matchKey/squads/:teamId', async (req, res) => {
   res.json({ matchKey, teamId, players: items.length });
 });
 
+/**
+ * PUT /matches/:matchKey/impact-subs  [{ teamId, inningsNo, afterBalls?, playerInId, playerOutId }, ...]
+ * The match's Googly Impact Player swaps (dbo.MatchImpactSub, sql/24): the list replaces what is stored ([] clears it).
+ * At most 1 per team per innings and 2 per team per match; both players must be in the team's matchday squad.
+ */
+router.put('/matches/:matchKey/impact-subs', async (req, res) => {
+  const { matchKey } = req.params;
+  const items = req.body;
+  if (!Array.isArray(items)) throw badRequest('Body must be an array of Impact swaps ([] to clear them)');
+  items.forEach((s) => need(s, ['teamId', 'inningsNo', 'playerInId', 'playerOutId']));
+  const perInnings = new Set(items.map((s) => `${s.teamId}|${s.inningsNo}`));
+  if (perInnings.size !== items.length) throw badRequest('At most one Impact swap per team per innings');
+  for (const t of new Set(items.map((s) => s.teamId)))
+    if (items.filter((s) => s.teamId === t).length > 2) throw badRequest(`${t}: at most 2 Impact swaps per match`);
+  if (items.some((s) => s.playerInId === s.playerOutId)) throw badRequest('playerInId and playerOutId must differ');
+
+  await withTransaction(async (tx) => {
+    const m = await loadMatch(tx, matchKey, true);
+    const squad = await query(tx, 'SELECT PlayerId, TeamId FROM dbo.MatchSquad WHERE MatchKey = @matchKey', { matchKey });
+    const teamOf = Object.fromEntries(squad.map((r) => [r.PlayerId, r.TeamId]));
+    for (const s of items) {
+      if (![m.Team1Id, m.Team2Id].includes(s.teamId)) throw badRequest(`${s.teamId} is not playing in ${matchKey}`);
+      const wrong = [s.playerInId, s.playerOutId].filter((id) => teamOf[id] !== s.teamId);
+      if (wrong.length)
+        throw badRequest(`Player(s) ${wrong.join(', ')} are not in ${s.teamId}'s matchday squad for ${matchKey}: send the squad first (PUT /api/matches/${matchKey}/squads/${s.teamId})`, wrong);
+    }
+    await query(tx, 'DELETE FROM dbo.MatchImpactSub WHERE MatchKey = @matchKey', { matchKey });
+    for (const s of items)
+      await query(
+        tx,
+        `INSERT INTO dbo.MatchImpactSub (MatchKey, TeamId, InningsNo, AfterBalls, PlayerInId, PlayerOutId)
+         VALUES (@matchKey, @teamId, @inningsNo, @afterBalls, @playerInId, @playerOutId)`,
+        { matchKey, teamId: s.teamId, inningsNo: s.inningsNo, afterBalls: s.afterBalls || 0, playerInId: s.playerInId, playerOutId: s.playerOutId }
+      );
+  });
+  res.json({ matchKey, impactSubs: items.length });
+});
+
 /* ---------------------------------------------------------------- innings */
 
 /**

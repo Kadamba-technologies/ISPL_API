@@ -110,10 +110,19 @@ router.get('/matches/:matchKey/full', async (req, res) => {
     run('SELECT * FROM dbo.vw_BowlingScorecard WHERE MatchKey = @matchKey ORDER BY InningsNo, BowlerId', p),
     run('SELECT * FROM dbo.vw_InningsReconciliation WHERE MatchKey = @matchKey ORDER BY InningsNo', p),
   ]);
+  // Impact Player swaps (dbo.MatchImpactSub, sql/24): none until that script has been run
+  const impactSubs = await run(
+    `IF OBJECT_ID('dbo.MatchImpactSub', 'U') IS NOT NULL
+       EXEC sp_executesql N'SELECT s.*, pin.PlayerName AS PlayerInName, pout.PlayerName AS PlayerOutName
+         FROM dbo.MatchImpactSub s JOIN dbo.Player pin ON pin.PlayerId = s.PlayerInId JOIN dbo.Player pout ON pout.PlayerId = s.PlayerOutId
+         WHERE s.MatchKey = @matchKey ORDER BY s.InningsNo, s.TeamId', N'@matchKey varchar(20)', @matchKey`,
+    p
+  );
   const of = (rows, n) => rows.filter((r) => r.InningsNo === n);
   res.json({
     match,
     squads,
+    impactSubs,
     innings: innings.map((i) => ({
       ...i,
       summary: of(summary, i.InningsNo)[0] || null,
