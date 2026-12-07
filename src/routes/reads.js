@@ -81,6 +81,20 @@ router.get('/matches/:matchKey/squads', async (req, res) => {
   );
 });
 
+/**
+ * GET /players/merged  -  every merged player ID (dbo.PlayerOldId, kept by dbo.usp_MergePlayer): the old ID, the ID it now
+ * belongs to and that player's current names. Lets a reader that keeps its own copy (the leaderboard) follow merges.
+ */
+router.get('/players/merged', async (req, res) => {
+  res.json(
+    await run(
+      `SELECT o.OldPlayerId, o.PlayerId, p.PlayerName, p.DisplayName, o.OldPlayerName, o.OldDisplayName, o.MergedOn
+       FROM dbo.PlayerOldId o JOIN dbo.Player p ON p.PlayerId = o.PlayerId
+       ORDER BY o.MergedOn, o.OldPlayerId`
+    )
+  );
+});
+
 /** GET /matches/:matchKey/reconciliation  -  ball-by-ball totals vs the official result. */
 router.get('/matches/:matchKey/reconciliation', async (req, res) => {
   res.json(await run('SELECT * FROM dbo.vw_InningsReconciliation WHERE MatchKey = @matchKey ORDER BY InningsNo', { matchKey: req.params.matchKey }));
