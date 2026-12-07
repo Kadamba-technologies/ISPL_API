@@ -33,6 +33,7 @@ app.use('/api', require('./routes/matches'));
 app.use('/api', require('./routes/balls'));
 app.use('/api', require('./routes/reads'));
 app.use('/api', require('./routes/stats'));
+app.use('/api', require('./routes/appcopies'));
 
 app.use((req, res, next) => next(notFound(`No route for ${req.method} ${req.path}`)));
 app.use(errorHandler);
