@@ -52,7 +52,8 @@ function normaliseBall(body, streetRunValue) {
   if (b.strikerId === b.nonStrikerId) throw badRequest('strikerId and nonStrikerId must be different players');
   if (!isInt(b.batRuns) || b.batRuns < 0 || b.batRuns > 9) throw badRequest('batRuns must be a whole number from 0 to 9');
   if (!isInt(b.extraRuns) || b.extraRuns < 0 || b.extraRuns > 20) throw badRequest('extraRuns must be a whole number from 0 to 20');
-  if (!isInt(b.penaltyRuns) || b.penaltyRuns < 0 || b.penaltyRuns > 20) throw badRequest('penaltyRuns must be a whole number from 0 to 20');
+  // penalty runs: + awarded to the batting side, - taken off its own total (a deduction; needs sql/28)
+  if (!isInt(b.penaltyRuns) || b.penaltyRuns < -99 || b.penaltyRuns > 99) throw badRequest('penaltyRuns must be a whole number from -99 to 99');
   if (b.extraType !== null && !EXTRA_TYPES.includes(b.extraType)) throw badRequest(`extraType must be one of ${EXTRA_TYPES.join(', ')} or null`);
   if (b.extraType === null && b.extraRuns > 0) throw badRequest('extraRuns given without an extraType');
   if (b.extraType === 'wd' && b.batRuns > 0) throw badRequest('A wide cannot have bat runs; put the runs taken in extraRuns');

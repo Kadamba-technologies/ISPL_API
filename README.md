@@ -95,7 +95,7 @@ feed IDs. Player `0` is "Unknown Player" and is only allowed as a fielder.
 | Wide | `extraType: "wd"`, with `extraRuns` = 1 + any runs taken |
 | No ball | `extraType: "nb"`, `extraRuns: 1`, plus any `batRuns` off the bat. The next ball is a free hit automatically |
 | Bye or leg bye | `extraType: "b"` or `"lb"`, with `extraRuns` = the runs |
-| Penalty runs | `penaltyRuns` |
+| Penalty runs | `penaltyRuns`, -99 to 99: positive runs go to the batting side; negative runs are taken off the batting side's own total (a deduction). Put a penalty not tied to a ball on the innings' last ball |
 | Wicket | `wicket: { dismissalType, playerOutId, fielderId }` |
 
 Wicket details:
